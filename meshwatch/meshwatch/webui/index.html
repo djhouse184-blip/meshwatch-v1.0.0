@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MeshWatch</title>
+<style>
+:root{--bg:#05080d;--panel:#0b121b;--line:#16324a;--txt:#cfe9ff;--dim:#5d7f9b;--acc:#22d3ee;--ok:#22c55e;--warn:#f59e0b;--crit:#ef4444;--med:#ec4899;--high:#fb923c}
+*{box-sizing:border-box}
+body{margin:0;height:100vh;display:flex;flex-direction:column;color:var(--txt);
+ font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+ background:radial-gradient(circle at 70% 0,#0a1622,#05080d 60%)}
+header{display:flex;gap:16px;align-items:center;padding:10px 16px;border-bottom:1px solid var(--line);background:#070d14cc}
+.brand{font-weight:700;letter-spacing:.2em;color:var(--acc);text-shadow:0 0 12px #22d3ee88}
+.brand small{display:block;letter-spacing:.06em;font-weight:400;color:var(--dim);font-size:10px}
+.stat{color:var(--dim);font-size:12px}.stat b{color:var(--txt)}
+main{flex:1;display:grid;grid-template-columns:220px 1fr 400px;min-height:0}
+aside,section{overflow:auto;min-height:0}
+aside#nodes{border-right:1px solid var(--line);padding:8px}
+#center{display:flex;flex-direction:column;min-width:0}
+#meshwrap{position:relative;flex:1;min-height:200px}
+canvas{position:absolute;inset:0;width:100%;height:100%}
+#detail{height:170px;border-top:1px solid var(--line);padding:8px 12px;overflow:auto;background:#070d14aa}
+#events{border-left:1px solid var(--line);display:flex;flex-direction:column}
+#tools{padding:8px;border-bottom:1px solid var(--line);display:flex;gap:6px;flex-wrap:wrap}
+.chip{cursor:pointer;border:1px solid var(--line);background:#0b121b;color:var(--dim);padding:2px 7px;font:inherit;font-size:11px}
+.chip.on{color:#031016;background:var(--acc);border-color:var(--acc)}
+input{flex:1;min-width:90px;background:#0b121b;border:1px solid var(--line);color:var(--txt);padding:3px 6px;font:inherit}
+.node{padding:7px 8px;margin-bottom:5px;border:1px solid var(--line);background:#0b121b;cursor:pointer}
+.node.sel{border-color:var(--acc);box-shadow:0 0 10px #22d3ee44}
+.node .nm{font-weight:600}
+.node .meta{color:var(--dim);font-size:11px}
+.dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px}
+.on{background:var(--ok);box-shadow:0 0 8px var(--ok)}.off{background:#475569}
+.ev{padding:6px 9px;border-bottom:1px solid #0f1b28;cursor:pointer}
+.ev:hover{background:#0c1622}
+.ev .t{display:flex;gap:7px;align-items:baseline}
+.ev .ts{color:var(--dim);font-size:11px}
+.ev .src{color:var(--acc);font-size:11px}
+.ev pre{margin:4px 0 0;color:var(--dim);font-size:11px;white-space:pre-wrap;display:none}
+.ev.open pre{display:block}
+.sev{padding:0 5px;font-size:10px;border:1px solid;border-radius:2px}
+.s-critical{color:var(--crit);border-color:var(--crit)}.s-high{color:var(--high);border-color:var(--high)}
+.s-medium{color:var(--med);border-color:var(--med)}.s-low,.s-info{color:var(--dim);border-color:var(--dim)}
+.tag{color:var(--dim);font-size:10px;margin-left:5px}
+footer{padding:4px 14px;border-top:1px solid var(--line);color:var(--dim);font-size:11px}
+h4{margin:0 0 6px;color:var(--acc);font-weight:600;letter-spacing:.1em;font-size:11px}
+.snap b{color:var(--txt)}
+</style></head><body>
+<header>
+ <div class="brand">MESH·WATCH<small>distributed device integrity mesh</small></div>
+ <div class="stat">nodes <b id="nc">0</b></div>
+ <div class="stat">online <b id="oc">0</b></div>
+ <div class="stat">events <b id="ec">0</b></div>
+ <div class="stat">alerts <b id="ac">0</b></div>
+ <div class="stat">link <b id="sse">…</b></div>
+</header>
+<main>
+ <aside id="nodes"><h4>DEVICES</h4><div id="nodelist"></div></aside>
+ <section id="center">
+  <div id="meshwrap"><canvas id="cv"></canvas></div>
+  <div id="detail"><h4>LAST KNOWN STATE</h4><div class="snap">select a device</div></div>
+ </section>
+ <section id="events">
+  <div id="tools">
+   <button class="chip on" data-sev="info">ALL</button>
+   <button class="chip" data-sev="medium">MED+</button>
+   <button class="chip" data-sev="high">HIGH+</button>
+   <button class="chip" data-sev="critical">CRIT</button>
+   <input id="q" placeholder="filter text…">
+  </div>
+  <div id="evlist"></div>
+ </section>
+</main>
+<footer id="foot">meshwatch · read-only view · events signed by origin node</footer>
+<script>
+const S={nodes:[],events:[],self:'',sel:null,minSev:'info',q:'',paused:false};
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const QS=location.search||'';
+const SEVR={info:0,low:1,medium:2,high:3,critical:4};
+const age=t=>{const d=Math.max(0,Date.now()/1000-t);return d<60?d.toFixed(0)+'s':d<3600?(d/60).toFixed(0)+'m':d<86400?(d/3600).toFixed(1)+'h':(d/86400).toFixed(1)+'d';};
+const hhmmss=t=>new Date(t*1000).toLocaleTimeString();
+
+async function boot(){
+ const r=await fetch('/api/state'+QS);const s=await r.json();
+ S.self=s.self;S.nodes=s.nodes;S.events=s.events;
+ renderAll();
+}
+function renderAll(){renderNodes();renderEvents();renderDetail();sync();}
+
+function renderNodes(){
+ $('nodelist').innerHTML=S.nodes.map(n=>`
+  <div class="node ${n.id===S.sel?'sel':''}" data-id="${esc(n.id)}">
+   <div class="nm"><span class="dot ${n.online?'on':'off'}"></span>${esc(n.name||n.id)}${n.id===S.self?' <span class="tag">this</span>':''}</div>
+   <div class="meta">${esc(n.platform)} · ${esc(n.addr||'-')}</div>
+   <div class="meta">${n.online?'live':'last seen '+age(n.last_seen)}</div>
+  </div>`).join('')||'<div class="meta">no peers yet</div>';
+ document.querySelectorAll('.node').forEach(el=>el.onclick=()=>{S.sel=el.dataset.id;renderNodes();renderDetail();sync();});
+}
+function renderDetail(){
+ if(!S.sel){$('detail').innerHTML='<h4>LAST KNOWN STATE</h4><div class="snap">select a device</div>';return;}
+ const n=S.nodes.find(x=>x.id===S.sel);if(!n)return;const sn=n.snap||{};
+ const list=(a)=>a&&a.length?a.map(x=>esc(x)).join('<br>'):'<span style="color:#475569">—</span>';
+ $('detail').innerHTML=`<h4>${esc(n.name||n.id)} · LAST KNOWN STATE ${sn.ts?'('+age(sn.ts)+' ago)':''}</h4>
+  <div class="snap">
+   <b>status:</b> ${n.online?'ONLINE':'OFFLINE — showing last replicated state from mesh peers'}<br>
+   <b>counts:</b> ${JSON.stringify(sn.counts||{})}<br><br>
+   <b>processes</b><br>${list((sn.procs||[]).slice(0,40))}<br><br>
+   <b>listeners</b><br>${list((sn.listens||[]).slice(0,40))}<br><br>
+   <b>persistence</b><br>${list((sn.persist||[]).slice(0,40))}
+  </div>`;
+}
+function visible(e){
+ if(SEVR[e.severity]<SEVR[S.minSev])return false;
+ if(S.q&&!(e.title+' '+(e.node||'')+' '+JSON.stringify(e.detail)).toLowerCase().includes(S.q))return false;
+ return true;
+}
+function renderEvents(){
+ const name=id=>{const n=S.nodes.find(x=>x.id===id);return n?(n.name||id):id.slice(0,6);};
+ $('evlist').innerHTML=S.events.filter(visible).slice(0,400).map(e=>`
+  <div class="ev" data-id="${esc(e.id)}">
+   <div class="t"><span class="sev s-${esc(e.severity)}">${esc(e.severity.toUpperCase())}</span>
+    <span class="src">${esc(name(e.node))}</span><span class="ts">${hhmmss(e.ts)}</span>
+    ${e.mitre?`<span class="tag">${esc(e.mitre)}</span>`:''}</div>
+   <div>${esc(e.title)}</div>
+   <pre>${esc(e.rule||e.kind)} ${esc(JSON.stringify(e.detail,null,1))}</pre>
+  </div>`).join('');
+ document.querySelectorAll('.ev').forEach(el=>el.onclick=()=>el.classList.toggle('open'));
+}
+function sync(){
+ $('nc').textContent=S.nodes.length;
+ $('oc').textContent=S.nodes.filter(n=>n.online).length;
+ $('ec').textContent=S.events.length;
+ $('ac').textContent=S.events.filter(e=>SEVR[e.severity]>=2).length;
+}
+document.querySelectorAll('.chip').forEach(c=>c.onclick=()=>{
+ document.querySelectorAll('.chip').forEach(x=>x.classList.remove('on'));
+ c.classList.add('on');S.minSev=c.dataset.sev;renderEvents();sync();});
+$('q').oninput=e=>{S.q=e.target.value.toLowerCase();renderEvents();};
+const es=new EventSource('/api/stream'+QS);
+es.onopen=()=>$('sse').textContent='live';
+es.onerror=()=>$('sse').textContent='retry';
+es.onmessage=m=>{
+ const d=JSON.parse(m.data);
+ if(d.type==='event'){S.events.unshift(d.event);if(S.events.length>800)S.events.length=800;
+  if(!S.paused){renderEvents();sync();}}
+ else if(d.type==='nodes'){refreshNodes();}
+};
+async function refreshNodes(){
+ const r=await fetch('/api/state?limit=1'+ (QS?'&'+QS.slice(1):''));const s=await r.json();
+ S.nodes=s.nodes;renderNodes();renderDetail();sync();}
+boot();
+setInterval(async()=>{const r=await fetch('/api/state?limit=0'+ (QS?'&'+QS.slice(1):''));const s=await r.json();
+ const before=JSON.stringify(S.nodes);S.nodes=s.nodes;if(before!==JSON.stringify(S.nodes)){renderNodes();renderDetailAttribute();sync();}},8000);
+
+// animated mesh canvas
+const cv=$('cv'),cx=cv.getContext('2d');let ph=0;
+function resize(){cv.width=cv.clientWidth;cv.height=cv.clientHeight;}
+new ResizeObserver(resize).observe(cv);
+function draw(){
+ resize();const w=cv.width,h=cv.height,t=Date.now()/1000;
+ cx.clearRect(0,0,w,h);
+ cx.strokeStyle='rgba(22,50,74,.35)';cx.lineWidth=1;
+ for(let x=0;x<w;x+=32){cx.beginPath();cx.moveTo(x,0);cx.lineTo(x,h);cx.stroke();}
+ for(let y=0;y<h;y+=32){cx.beginPath();cx.moveTo(0,y);cx.lineTo(w,y);cx.stroke();}
+ const ns=S.nodes||[];
+ if(ns.length){
+  const cxp=w/2,cyp=h/2,R=Math.min(w,h)*0.34;
+  const pos=ns.map((n,i)=>{const a=(i/ns.length)*Math.PI*2-Math.PI/2;
+    return {n,x:cxp+Math.cos(a)*R,y:cyp+Math.sin(a)*R};});
+  ns.forEach((a,i)=>ns.forEach((b,j)=>{if(j<=i)return;
+    const p=pos[i],q=pos[j];
+    cx.strokeStyle=a.online&&b.online?'rgba(34,211,238,.35)':'rgba(71,85,105,.25)';
+    cx.setLineDash([4,6]);cx.lineDashOffset=-t*22;
+    cx.beginPath();cx.moveTo(p.x,p.y);cx.lineTo(q.x,q.y);cx.stroke();}));
+  cx.setLineDash([]);
+  pos.forEach(({n,x,y})=>{
+    cx.beginPath();cx.arc(x,y,n.online?9:7,0,7);
+    cx.fillStyle=n.online?'#22d3ee':'#475569';
+    cx.shadowColor=n.online?'#22d3ee':'transparent';cx.shadowBlur=n.online?18:0;cx.fill();cx.shadowBlur=0;
+    cx.fillStyle='#cfe9ff';cx.font='11px ui-monospace,monospace';cx.textAlign='center';
+    cx.fillText((n.name||n.id).slice(0,18),x,y+(n.online?26:24));
+  });
+ }
+ requestAnimationFrame(draw);
+}
+draw();
+function renderDetailAttribute(){}
+</script></body></html>
